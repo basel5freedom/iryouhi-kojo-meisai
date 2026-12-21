@@ -39,6 +39,57 @@ function canvasToBase64Jpeg(canvas) {
   return dataUrl.slice(dataUrl.indexOf(',') + 1);
 }
 
+// Vision APIのエラー応答から、原因別の日本語の対処法を返す。
+// reasonが付かない応答もあるため、メッセージ本文でも判定する。
+function explainVisionError(httpStatus, error) {
+  const message = (error && error.message) || '';
+  const details = (error && Array.isArray(error.details)) ? error.details : [];
+  const reasons = details.map((d) => d && d.reason).filter(Boolean);
+  const is = (reason, re) => reasons.includes(reason) || re.test(message);
+
+  if (is('BILLING_DISABLED', /billing/i)) {
+    return {
+      hint: 'Google Cloudの請求先アカウントが無効です。無料トライアル（90日間）が終了した可能性があります。Google Cloud Consoleの「お支払い」を開き、「アップグレード」の表示があれば実行し、対象プロジェクトに請求先アカウントがリンクされているか確認してください。反映まで数分かかることがあります。',
+      url: 'https://console.cloud.google.com/billing',
+    };
+  }
+  if (is('API_KEY_HTTP_REFERRER_BLOCKED', /referr?er/i)) {
+    return {
+      hint: `APIキーの「ウェブサイト」制限により、このページからの利用が拒否されました。APIキーの設定で ${location.origin}/* を許可してください。`,
+      url: 'https://console.cloud.google.com/apis/credentials',
+    };
+  }
+  if (is('SERVICE_DISABLED', /has not been used in project|it is disabled/i)) {
+    return {
+      hint: 'Cloud Vision APIが有効になっていません。Google Cloud Consoleで有効化し、数分待ってから再度お試しください。',
+      url: 'https://console.cloud.google.com/apis/library/vision.googleapis.com',
+    };
+  }
+  if (is('API_KEY_SERVICE_BLOCKED', /requests to this api .*blocked/i)) {
+    return {
+      hint: 'APIキーの「APIの制限」でCloud Vision APIが許可されていません。APIキーの設定で許可してください。',
+      url: 'https://console.cloud.google.com/apis/credentials',
+    };
+  }
+  if (is('API_KEY_INVALID', /api key (not valid|expired|not found)/i)) {
+    return {
+      hint: 'APIキーが正しくないか、削除・期限切れになっています。APIキーを確認し、⚙設定で入力し直してください。',
+      url: 'https://console.cloud.google.com/apis/credentials',
+    };
+  }
+  if (httpStatus === 429 || /quota/i.test(message)) {
+    return { hint: 'Vision APIの利用上限に達しました。しばらく待ってから再度お試しください。' };
+  }
+  if (httpStatus >= 500) {
+    return { hint: 'Google側で一時的な障害が発生している可能性があります。しばらく待ってから再度お試しください。' };
+  }
+  return {};
+}
+
+function visionError(text, help) {
+  return Object.assign(new Error(text), help);
+}
+
 async function callVisionApi(base64Content, apiKey) {
   const res = await fetch(`https://vision.googleapis.com/v1/images:annotate?key=${encodeURIComponent(apiKey)}`, {
     method: 'POST',
@@ -50,11 +101,16 @@ async function callVisionApi(base64Content, apiKey) {
         imageContext: { languageHints: ['ja'] },
       }],
     }),
+  }).catch((e) => {
+    throw visionError(`Vision APIに接続できませんでした: ${e.message}`, {
+      hint: 'インターネット接続を確認してください。広告ブロック等の拡張機能が通信を止めている場合もあります。',
+    });
   });
   const json = await res.json().catch(() => null);
   if (!res.ok) {
     const message = (json && json.error && json.error.message) || `HTTP ${res.status}`;
-    throw new Error(`Vision APIの呼び出しに失敗しました: ${message}`);
+    throw visionError(`Vision APIの呼び出しに失敗しました: ${message}`,
+      explainVisionError(res.status, json && json.error));
   }
   const result = json && json.responses && json.responses[0];
   if (result && result.error) {

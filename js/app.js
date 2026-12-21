@@ -24,6 +24,44 @@
     toast._t = setTimeout(() => { el.hidden = true; }, 4000);
   }
 
+  // OCRのエラーは対処法を読めるよう、利用者が閉じるまで表示し続ける。
+  // 複数枚が同じ原因で失敗した場合は、1つの枠にファイル名をまとめる。
+  function showOcrError(err, fileName) {
+    const box = $('ocrErrors');
+    const same = Array.from(box.children).find((el) => el.dataset.message === err.message);
+    if (same) {
+      const filesEl = same.querySelector('.ocr-error-files');
+      filesEl.textContent += `、${fileName}`;
+      return;
+    }
+
+    const item = document.createElement('div');
+    item.className = 'ocr-error';
+    item.dataset.message = err.message;
+    const add = (tag, className, text) => {
+      const el = document.createElement(tag);
+      el.className = className;
+      el.textContent = text;
+      item.appendChild(el);
+      return el;
+    };
+
+    add('strong', 'ocr-error-title', 'OCR処理に失敗しました');
+    add('div', 'ocr-error-files', `対象: ${fileName}`);
+    if (err.hint) add('p', 'ocr-error-hint', err.hint);
+    if (err.url) {
+      const link = add('a', 'ocr-error-link', 'Google Cloud Consoleを開く');
+      link.href = err.url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+    }
+    add('div', 'ocr-error-detail', `詳細: ${err.message}`);
+    const closeBtn = add('button', 'btn btn-ghost', '閉じる');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => item.remove());
+    box.appendChild(item);
+  }
+
   // ---------- 年度管理 ----------
   async function getYearList() {
     let list = await AppDB.kvGet('yearList');
@@ -367,7 +405,7 @@
         date: parsed.date,
       }, previewUrl, parsed.rawText, item.file);
     } catch (e) {
-      toast('OCR処理に失敗しました: ' + e.message, true);
+      showOcrError(e, item.file.name);
       processing = false;
       processNext();
     } finally {
